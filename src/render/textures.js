@@ -77,40 +77,6 @@ function paint(w, fn) {
 const clamp255 = v => (v < 0 ? 0 : v > 255 ? 255 : v);
 
 // ------------------------------------------------------------------ terrain
-function grassTexture(w, base, dryness = 0) {
-  const rnd = mulberry32(base[0] * 31 + dryness * 1000);
-  const p = paint(w, (x, y) => {
-    const n1 = tnoise(noise, x, y, w, 6, 4), n2 = tnoise(noiseB, x, y, w, 24, 3);
-    const k = 1 + n1 * 0.18 + n2 * 0.1;
-    return [clamp255(base[0] * k + n2 * 10), clamp255(base[1] * k), clamp255(base[2] * k * 0.95), n1];
-  });
-  const ctx = p.ctx;
-  // grass blades strokes
-  for (let i = 0; i < w * w / 22; i++) {
-    const x = rnd() * w, y = rnd() * w, len = 2 + rnd() * 6, ang = -Math.PI / 2 + (rnd() - 0.5) * 1.2;
-    const lit = rnd();
-    const r = base[0] + (lit - 0.5) * 50 + dryness * 30 * rnd();
-    const g = base[1] + (lit - 0.5) * 60;
-    const b = base[2] + (lit - 0.5) * 30;
-    ctx.strokeStyle = `rgba(${clamp255(r) | 0},${clamp255(g) | 0},${clamp255(b) | 0},${0.35 + rnd() * 0.4})`;
-    ctx.lineWidth = 0.6 + rnd() * 0.9;
-    ctx.beginPath();
-    for (const ox of [0, w, -w]) for (const oy of [0, w, -w]) {
-      ctx.moveTo(x + ox, y + oy); ctx.lineTo(x + ox + Math.cos(ang) * len, y + oy + Math.sin(ang) * len);
-    }
-    ctx.stroke();
-  }
-  // tiny flowers / clover
-  for (let i = 0; i < w * w / 3000; i++) {
-    const x = rnd() * w, y = rnd() * w;
-    const col = dryness > 0.5 ? (rnd() < 0.5 ? '#d9c26a' : '#b98d4f') : (rnd() < 0.4 ? '#f2f0dc' : rnd() < 0.5 ? '#e8d14f' : '#c99be0');
-    ctx.fillStyle = col; ctx.globalAlpha = 0.7;
-    ctx.beginPath(); ctx.arc(x, y, 0.9 + rnd() * 0.8, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  return toTexture(p.canvas);
-}
-
 function dirtTexture(w) {
   const rnd = mulberry32(99);
   const p = paint(w, (x, y) => {
@@ -365,34 +331,96 @@ function particleTexture() {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 
-// grass tuft alpha texture (for instanced grass cards)
-function grassCardTexture() {
-  const w = 128, c = makeCanvas(w); const ctx = c.getContext('2d');
-  const rnd = mulberry32(3);
-  for (let i = 0; i < 46; i++) {
-    const x = 10 + rnd() * (w - 20), h = 50 + rnd() * 74, bend = (rnd() - 0.5) * 30;
-    const l = 0.6 + rnd() * 0.5;
-    const grd = ctx.createLinearGradient(0, w, 0, w - h);
-    grd.addColorStop(0, `rgb(${62 * l | 0},${96 * l | 0},${30 * l | 0})`);
-    grd.addColorStop(1, `rgb(${168 * l | 0},${205 * l | 0},${86 * l | 0})`);
-    ctx.fillStyle = grd;
-    ctx.beginPath(); ctx.moveTo(x - 3.5, w); ctx.quadraticCurveTo(x + bend * 0.3, w - h * 0.6, x + bend, w - h); ctx.quadraticCurveTo(x + bend * 0.3 + 1, w - h * 0.6, x + 3.5, w); ctx.fill();
+// Meadow detail texture (linear data, tileable), tinted in the terrain shader by the shared grass palette.
+//  R: blade strokes seen from above (light tips over dark undergrowth)
+//  G: soft clump mottling
+//  B: clover / leafy patches
+// Returns { map, normal } where normal is derived from the stroke layer.
+function grassDetailTexture(w = 512) {
+  const rnd = mulberry32(4242);
+  const c = makeCanvas(w); const ctx = c.getContext('2d');
+  ctx.fillStyle = 'rgb(92,92,92)'; ctx.fillRect(0, 0, w, w);
+  // soft dark undergrowth blobs
+  for (let i = 0; i < 520; i++) {
+    const x = rnd() * w, y = rnd() * w, r = 6 + rnd() * 16, v = 40 + rnd() * 40;
+    for (const [ox, oy] of wrapOffsets(x, y, r + 2, w)) {
+      const g = ctx.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+      g.addColorStop(0, `rgba(${v | 0},${v | 0},${v | 0},0.55)`); g.addColorStop(1, `rgba(${v | 0},${v | 0},${v | 0},0)`);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2); ctx.fill();
+    }
   }
-  // bleed blade colour into transparent texels so mipmaps don't fade the blades to black
-  const src = ctx.getImageData(0, 0, w, w).data;
+  // tufts: blades fanning out from clump centres, dark first then progressively lighter (depth layering)
+  const blade = (x, y, ang, len, wid, v, a) => {
+    const ex = x + Math.cos(ang) * len, ey = y + Math.sin(ang) * len;
+    const nx = -Math.sin(ang) * wid, ny = Math.cos(ang) * wid;
+    const bend = (rnd() - 0.5) * len * 0.35;
+    for (const [ox, oy] of wrapOffsets(x, y, len + 4, w)) {
+      ctx.fillStyle = `rgba(${v | 0},${v | 0},${v | 0},${a})`;
+      ctx.beginPath();
+      ctx.moveTo(x + ox - nx, y + oy - ny);
+      ctx.quadraticCurveTo((x + ex) / 2 + ox - ny * 0 + Math.cos(ang + 1.57) * bend, (y + ey) / 2 + oy + Math.sin(ang + 1.57) * bend, ex + ox, ey + oy);
+      ctx.quadraticCurveTo((x + ex) / 2 + ox + Math.cos(ang + 1.57) * bend, (y + ey) / 2 + oy + Math.sin(ang + 1.57) * bend, x + ox + nx, y + oy + ny);
+      ctx.closePath(); ctx.fill();
+    }
+  };
+  const layers = [[55, 90, 0.85], [95, 135, 0.8], [140, 185, 0.75], [185, 235, 0.7]];
+  const clumps = [];
+  for (let i = 0; i < 420; i++) clumps.push([rnd() * w, rnd() * w, 0.6 + rnd() * 0.8]);
+  for (const [v0, v1, al] of layers) {
+    for (const [cx, cy, k] of clumps) {
+      const n = 3 + Math.floor(rnd() * 5 * k);
+      for (let j = 0; j < n; j++) {
+        const ang = rnd() * Math.PI * 2, off = rnd() * 4;
+        blade(cx + Math.cos(ang) * off, cy + Math.sin(ang) * off, ang + (rnd() - 0.5) * 0.6, (9 + rnd() * 18) * k, 1.2 + rnd() * 1.6, v0 + rnd() * (v1 - v0), al);
+      }
+    }
+    // loose blades between the clumps
+    for (let i = 0; i < 900; i++) blade(rnd() * w, rnd() * w, rnd() * Math.PI * 2, 6 + rnd() * 13, 0.9 + rnd() * 1.2, v0 + rnd() * (v1 - v0), al * 0.85);
+  }
+  const strokes = ctx.getImageData(0, 0, w, w).data;
+  // clover / broad-leaf patches
+  const c2 = makeCanvas(w); const ctx2 = c2.getContext('2d');
+  ctx2.fillStyle = '#000'; ctx2.fillRect(0, 0, w, w);
+  for (let i = 0; i < 70; i++) {
+    const px = rnd() * w, py = rnd() * w, pr = 10 + rnd() * 22;
+    for (let j = 0; j < 14; j++) {
+      const a = rnd() * Math.PI * 2, d = rnd() * pr, x = px + Math.cos(a) * d, y = py + Math.sin(a) * d;
+      for (const [ox, oy] of wrapOffsets(x, y, 8, w)) {
+        ctx2.fillStyle = `rgba(255,255,255,${0.5 + rnd() * 0.5})`;
+        for (let l = 0; l < 3; l++) { const la = a + l * 2.09 + rnd() * 0.3; ctx2.beginPath(); ctx2.arc(x + ox + Math.cos(la) * 2.2, y + oy + Math.sin(la) * 2.2, 2.1, 0, Math.PI * 2); ctx2.fill(); }
+      }
+    }
+  }
+  const clover = ctx2.getImageData(0, 0, w, w).data;
   const out = new Uint8Array(w * w * 4);
+  const height = new Float32Array(w * w);
   for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) {
-    const si = (y * w + x) * 4, di = ((w - 1 - y) * w + x) * 4;
-    const a = src[si + 3];
-    const k = 1 - y / w;
-    if (a < 8) { out[di] = 70 + k * 60; out[di + 1] = 105 + k * 70; out[di + 2] = 32 + k * 25; out[di + 3] = 0; }
-    else { out[di] = src[si]; out[di + 1] = src[si + 1]; out[di + 2] = src[si + 2]; out[di + 3] = a; }
+    const i = y * w + x;
+    const m = tnoise(noiseB, x, y, w, 9, 3) * 0.5 + tnoise(noise, x + 37, y + 11, w, 22, 2) * 0.35;
+    const sv = strokes[i * 4] / 255;
+    out[i * 4] = strokes[i * 4];
+    out[i * 4 + 1] = clamp255(128 + m * 230);
+    out[i * 4 + 2] = clover[i * 4];
+    out[i * 4 + 3] = 255;
+    height[i] = sv * 0.8 + m * 0.25;
   }
-  const t = new THREE.DataTexture(out, w, w, THREE.RGBAFormat);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
-  t.needsUpdate = true;
-  return t;
+  const map = new THREE.DataTexture(out, w, w, THREE.RGBAFormat);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.NoColorSpace;
+  map.generateMipmaps = true; map.minFilter = THREE.LinearMipmapLinearFilter; map.magFilter = THREE.LinearFilter;
+  map.anisotropy = 8;
+  map.needsUpdate = true;
+  const normal = normalFromHeight(height, w, 2.2);
+  normal.flipY = false; // match the DataTexture row order of the colour map
+  return { map, normal };
+}
+function wrapOffsets(x, y, r, w) {
+  const xs = [0], ys = [0];
+  if (x < r) xs.push(w); if (x > w - r) xs.push(-w);
+  if (y < r) ys.push(w); if (y > w - r) ys.push(-w);
+  const o = [];
+  for (const ox of xs) for (const oy of ys) o.push([ox, oy]);
+  return o;
 }
 
 // heraldic emblem textures for flags (white symbol; tinted in shader by team color)
@@ -478,8 +506,7 @@ function bannerTexture(sigil) {
 
 export function buildTextures() {
   const T = {};
-  T.grass = grassTexture(512, [88, 128, 52]);
-  T.grass2 = grassTexture(512, [118, 132, 62], 0.7);
+  T.grassDetail = grassDetailTexture(512);
   T.dirt = dirtTexture(512);
   T.rock = rockTexture(256);
   T.sand = sandTexture(256);
@@ -495,7 +522,6 @@ export function buildTextures() {
   T.cobble = cobbleTexture(256);
   T.cloth = clothTexture(64);
   T.particle = particleTexture();
-  T.grassCard = grassCardTexture();
   T.banners = {};
   for (const s of ['lion', 'sun', 'tower', 'horse', 'crown', 'eagle']) T.banners[s] = bannerTexture(s);
   return T;

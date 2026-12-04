@@ -1,6 +1,6 @@
 // Terrain mesh with texture splatting, painted control map (dirt/rock/sand), and animated water.
 import * as THREE from 'three';
-import { globalUniforms } from './materials.js';
+import { globalUniforms, GRASS_GLSL } from './materials.js';
 import { smoothstep, clamp } from '../util.js';
 
 export const MARGIN = 28;
@@ -59,7 +59,7 @@ export class Terrain {
     const T = this.T;
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.96, metalness: 0, color: 0xffffff });
     const uniforms = {
-      tGrass: { value: T.grass }, tGrass2: { value: T.grass2 }, tDirt: { value: T.dirt }, tRock: { value: T.rock }, tSand: { value: T.sand },
+      tGrassD: { value: T.grassDetail.map }, tGrassN: { value: T.grassDetail.normal }, tDirt: { value: T.dirt }, tRock: { value: T.rock }, tSand: { value: T.sand },
       tSplat: { value: this.splatTex }, uMapSize: { value: S },
     };
     mat.customProgramCacheKey = () => 'terrain';
@@ -69,15 +69,17 @@ export class Terrain {
       shader.uniforms.uFogInfo = globalUniforms.uFogInfo;
       shader.uniforms.uTime = globalUniforms.uTime;
       shader.uniforms.uCloudTex = globalUniforms.uCloudTex;
+      shader.uniforms.uBiome = globalUniforms.uBiome;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vTW;\nvarying vec3 vTN;\nvarying vec2 vFogXZ;')
         .replace('#include <project_vertex>', '#include <project_vertex>\nvTW = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvTN = normalize(mat3(modelMatrix) * objectNormal);\nvFogXZ = vTW.xz;');
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
           varying vec3 vTW; varying vec3 vTN;
-          uniform sampler2D tGrass, tGrass2, tDirt, tRock, tSand, tSplat;
+          uniform sampler2D tGrassD, tGrassN, tDirt, tRock, tSand, tSplat;
           uniform float uMapSize;
           uniform sampler2D uFogTex; uniform sampler2D uCloudTex; uniform vec4 uFogInfo; uniform float uTime; varying vec2 vFogXZ;
+          ${GRASS_GLSL}
           float fogVisibility(vec2 xz) {
             vec2 uv = xz * uFogInfo.x;
             float v = texture2D(uFogTex, uv).r;
@@ -90,14 +92,19 @@ export class Terrain {
         .replace('#include <map_fragment>', `
           vec2 uvA = vTW.xz * 0.17;
           vec2 uvB = vTW.xz * 0.047;
-          float macro = texture2D(uCloudTex, vTW.xz * 0.011 + vec2(0.37, 0.11)).r;
           float macro2 = texture2D(uCloudTex, vTW.xz * 0.031 + vec2(0.71, 0.53)).r;
-          vec3 g1 = texture2D(tGrass, uvA).rgb;
-          vec3 g1b = texture2D(tGrass, uvB + 0.3).rgb;
-          vec3 g2 = texture2D(tGrass2, uvA * 0.85 + 0.17).rgb;
-          vec3 grass = mix(g1, g1b, 0.35);
-          grass = mix(grass, g2, smoothstep(0.42, 0.72, macro));
-          grass *= 0.86 + macro2 * 0.3;
+          // meadow: detail strokes + mottling, tinted by the shared palette (same as the grass blades)
+          vec2 gUV = vTW.xz * 0.16;
+          vec2 gUV2 = mat2(0.8, -0.6, 0.6, 0.8) * vTW.xz * 0.057 + vec2(0.31, 0.17);
+          vec4 gd = texture2D(tGrassD, gUV);
+          vec4 gd2 = texture2D(tGrassD, gUV2);
+          float strokes = mix(gd.r, gd2.r, 0.35);
+          float mott = gd.g * 0.45 + gd2.g * 0.55;
+          vec3 pal = grassPalette(vTW.xz);
+          vec3 grass = pal * (0.5 + strokes * 0.9) * (0.72 + mott * 0.56);
+          grass = mix(grass, pal * vec3(0.82, 1.1, 0.86) * 1.12, gd.b * 0.55);
+          float gust = windGust(vTW.xz);
+          grass *= 1.0 + gust * 0.08 * uBiome.z;
           vec2 suv = vTW.xz / uMapSize;
           vec4 sp = texture2D(tSplat, suv);
           if (suv.x < 0.0 || suv.y < 0.0 || suv.x > 1.0 || suv.y > 1.0) sp = vec4(0.0);
@@ -109,6 +116,9 @@ export class Terrain {
           float slope = 1.0 - clamp(vTN.y, 0.0, 1.0);
           float rockW = max(sp.g, smoothstep(0.22, 0.42, slope));
           float dirtW = smoothstep(0.05, 0.65, sp.r + (macro2 - 0.5) * 0.25 * sp.r);
+          // height-aware blend: dirt shows through the gaps between tufts first, giving a crisp natural edge
+          dirtW = smoothstep(0.28, 0.72, dirtW + (0.5 - strokes) * 0.75 * min(dirtW, 1.0 - dirtW) * 2.0);
+          float grassW = (1.0 - dirtW) * (1.0 - smoothstep(0.1, 0.8, sp.b)) * (1.0 - rockW);
           vec3 col = grass;
           col = mix(col, dirt, dirtW);
           col = mix(col, sand, smoothstep(0.1, 0.8, sp.b));
@@ -118,6 +128,12 @@ export class Terrain {
           col *= mix(1.0, 0.72, wet);
           col = mix(col, col * vec3(0.5, 0.62, 0.62), smoothstep(-0.2, -1.6, vTW.y));
           diffuseColor.rgb *= col;`)
+        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+          {
+            vec3 gn = texture2D(tGrassN, gUV).xyz * 2.0 - 1.0;
+            vec3 wn = normalize(normalize(vTN) + vec3(gn.x, 0.0, gn.y) * 0.75 * grassW);
+            normal = normalize((viewMatrix * vec4(wn, 0.0)).xyz);
+          }`)
         .replace('#include <dithering_fragment>', `
           float cloud = texture2D(uCloudTex, vFogXZ * 0.0065 + vec2(uTime * 0.0042, uTime * 0.0019)).r;
           gl_FragColor.rgb *= 1.0 - smoothstep(0.45, 0.85, cloud) * 0.28;

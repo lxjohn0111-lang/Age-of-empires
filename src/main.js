@@ -240,6 +240,7 @@ class Game {
     if (q !== this.quality) {
       this.quality = q;
       const R = this.renderer;
+      R.quality = q; // grass density etc. for the next match
       R.r.setPixelRatio(Math.min(window.devicePixelRatio || 1, q === 'high' ? 2 : q === 'medium' ? 1.5 : 1));
       const sh = q !== 'low';
       if (R.r.shadowMap.enabled !== sh) {

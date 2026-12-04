@@ -6,6 +6,7 @@ import { buildUnitGeometries, buildCarryGeometries, buildProjectileGeometries } 
 import { buildBuildingModels, buildNatureGeometries, buildScaffold, buildRubble } from './buildingModels.js';
 import { Terrain, MARGIN } from './terrain.js';
 import { Particles } from './particles.js';
+import { grassMaterial, GrassField } from './grass.js';
 import { FACTIONS } from '../game/defs.js';
 import { clamp, lerp, dist } from '../util.js';
 
@@ -168,7 +169,7 @@ export class GameRenderer {
     this.unitMat = std({ vertexColors: true, roughness: 0.8, metalness: 0 }, { units: true });
     this.unitDepth = unitDepthMaterial();
     this.treeMat = std({ vertexColors: true, roughness: 0.92 }, { sway: { start: 1.1, amount: 0.035 } });
-    this.grassMat = std({ map: T.grassCard, alphaTest: 0.4, side: THREE.FrontSide, roughness: 1 }, { sway: { start: 0.05, amount: 0.12 } });
+    this.grassMat = grassMaterial();
     this.decorMat = std({ vertexColors: true, roughness: 0.95 }, {});
     const tex = (t, o = {}) => std({ map: t.map || t, normalMap: t.normal || null, roughness: 0.88, ...o });
     this.bm = {
@@ -236,6 +237,8 @@ export class GameRenderer {
     this.worldGroup = g;
     this.scene.add(g);
     const S = world.map.size;
+    const BIOMES = { heartlands: [0, 0, 1, 0.1], lakeside: [0, 0.12, 1.1, 0], rivers: [0.06, 0, 1, 0.15], blackwood: [0, 0.7, 0.7, 0], highlands: [0.3, 0, 1.35, 0.75] };
+    globalUniforms.uBiome.value.fromArray(BIOMES[world.map.type] || BIOMES.heartlands);
     this.terrain = new Terrain(world.map, this.T, g);
     // fog texture
     this.fogTex = new THREE.DataTexture(fog.display, S, S, THREE.RedFormat);
@@ -384,58 +387,11 @@ export class GameRenderer {
       m.computeBoundingSphere();
       g.add(m);
     }
-    // grass tufts: chunked
-    if (this.quality === 'low') return;
-    const card = new THREE.PlaneGeometry(0.9, 0.55, 1, 1);
-    card.translate(0, 0.27, 0);
-    const card2 = card.clone(); card2.rotateY(Math.PI / 2);
-    const card3 = card.clone(); card3.rotateY(Math.PI / 4);
-    const geo = mergeSimple([card, card2, card3]);
-    const S = map.size;
-    const CH = 40;
-    const count = this.quality === 'high' ? 26000 : 12000;
-    const chunks = {};
-    for (let i = 0; i < count; i++) {
-      const x = 1 + Math.random() * (S - 2), z = 1 + Math.random() * (S - 2);
-      const cx = Math.floor(x), cz = Math.floor(z);
-      if (map.water[cz * S + cx] !== 0) continue;
-      if (W.grid.flags[cz * S + cx]) continue;
-      const n = map.noise2.noise(x * 0.08, z * 0.08);
-      if (n < -0.25 && Math.random() < 0.7) continue;
-      const key = Math.floor(x / CH) + '_' + Math.floor(z / CH);
-      (chunks[key] ||= []).push([x, z]);
-    }
-    this.grassChunks = [];
-    for (const key in chunks) {
-      const list = chunks[key];
-      const m = new THREE.InstancedMesh(geo, this.grassMat, list.length);
-      m.receiveShadow = true;
-      m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(list.length * 3), 3);
-      list.forEach(([x, z], i) => {
-        const s = 0.7 + Math.random() * 0.7;
-        yawMatrix(EL, x, map.heightAt(x, z) - 0.02, z, Math.random() * 6.28, s);
-        _m.fromArray(EL); m.setMatrixAt(i, _m);
-        const v = 0.75 + Math.random() * 0.4; _c.setRGB(v, v * (0.95 + Math.random() * 0.1), v * 0.8); m.setColorAt(i, _c);
-      });
-      m.computeBoundingSphere();
-      m.userData.list = list;
-      g.add(m);
-      this.grassChunks.push(m);
-    }
+    // meadow grass: instanced 3D blade clumps
+    this.grass = this.quality === 'low' ? null : new GrassField(g, W, this.terrain, this.grassMat, this.quality);
   }
 
-  hideGrassRect(x0, z0, x1, z1) {
-    if (!this.grassChunks) return;
-    for (const m of this.grassChunks) {
-      const list = m.userData.list;
-      let dirty = false;
-      for (let i = 0; i < list.length; i++) {
-        const [x, z] = list[i];
-        if (x > x0 - 0.3 && x < x1 + 0.3 && z > z0 - 0.3 && z < z1 + 0.3) { _m.makeScale(0, 0, 0); m.setMatrixAt(i, _m); dirty = true; }
-      }
-      if (dirty) m.instanceMatrix.needsUpdate = true;
-    }
-  }
+  hideGrassRect(x0, z0, x1, z1) { if (this.grass) this.grass.hideRect(x0, z0, x1, z1); }
 
   // ------------------------------------------------------------------ buildings
   onBuildingAdded(b) {
@@ -483,7 +439,8 @@ export class GameRenderer {
     else y = this.terrain.flattenRect(b.tx, b.tz, b.size);
     this.terrain.paintRect(b.tx, b.tz, b.size, 0, b.def.isFarm ? 40 : 170);
     this.terrain.flushSplat();
-    this.hideGrassRect(b.tx, b.tz, b.tx + b.size, b.tz + b.size);
+    const apron = b.def.isFarm ? 0.15 : 0.7;
+    this.hideGrassRect(b.tx - apron, b.tz - apron, b.tx + b.size + apron, b.tz + b.size + apron);
     const rot = b.type === 'house' || b.type === 'farm' ? [0, Math.PI / 2, Math.PI, -Math.PI / 2][b.id % 4] : 0;
     grp.position.set(b.x, y, b.z);
     body.rotation.y = rot;
@@ -845,7 +802,10 @@ export class GameRenderer {
     this.pathT -= dt;
     if (this.pathT <= 0) {
       this.pathT = 1.0;
-      for (const u of W.units) if (u.alive && u.moving && u.owner >= 0 && !u.isAnimal && Math.random() < 0.5) this.terrain.paint(u.x, u.z, 0.7, 0, 3, 150);
+      for (const u of W.units) if (u.alive && u.moving && u.owner >= 0 && !u.isAnimal && Math.random() < 0.5) {
+        this.terrain.paint(u.x, u.z, 0.7, 0, 3, 150);
+        if (this.grass) this.grass.wear(u.x, u.z);
+      }
       this.terrain.flushSplat();
     }
     this.particles.update(dt);
@@ -1039,28 +999,3 @@ function BUILDING_SIZE(k) {
   return { townCenter: 5, house: 2, mill: 3, lumberCamp: 3, miningCamp: 3, farm: 4, barracks: 4, archeryRange: 4, stable: 4, blacksmith: 3, siegeWorkshop: 4, market: 4, tower: 2, keep: 5, wonder: 7 }[k] || 3;
 }
 
-function mergeSimple(geos) {
-  let total = 0;
-  for (const g of geos) total += g.index ? g.index.count : g.attributes.position.count;
-  const pos = [], nor = [], uv = [];
-  for (const g0 of geos) {
-    const g = g0.index ? g0.toNonIndexed() : g0;
-    pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array); uv.push(...g.attributes.uv.array);
-  }
-  // duplicate every triangle with reversed winding so both sides keep the up-facing normal (no dark backfaces)
-  const n0 = pos.length / 9;
-  for (let t = 0; t < n0; t++) {
-    const o = t * 9, u = t * 6;
-    pos.push(pos[o], pos[o + 1], pos[o + 2], pos[o + 6], pos[o + 7], pos[o + 8], pos[o + 3], pos[o + 4], pos[o + 5]);
-    nor.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
-    uv.push(uv[u], uv[u + 1], uv[u + 4], uv[u + 5], uv[u + 2], uv[u + 3]);
-  }
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  out.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  // point normals up for soft grass lighting
-  const n = out.attributes.normal;
-  for (let i = 0; i < n.count; i++) n.setXYZ(i, 0, 1, 0);
-  return out;
-}

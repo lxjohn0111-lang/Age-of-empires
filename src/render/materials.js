@@ -7,9 +7,36 @@ export const globalUniforms = {
   uFogInfo: { value: new THREE.Vector4(1 / 160, 1, 0, 0) }, // x: 1/mapSize, y: fog enabled
   uTime: { value: 0 },
   uCloudTex: { value: null },
+  // grass biome: x dryness, y depth (darker, cooler greens), z wind strength, w golden warmth
+  uBiome: { value: new THREE.Vector4(0, 0, 1, 0) },
 };
 
-const FOG_PARS = /* glsl */`
+// Shared meadow colour and wind field, used by the terrain and the grass blades so they always match.
+export const GRASS_GLSL = /* glsl */`
+uniform vec4 uBiome;
+vec3 grassPalette(vec2 xz) {
+  float m1 = texture2D(uCloudTex, xz * 0.0105 + vec2(0.37, 0.11)).r;
+  float m2 = texture2D(uCloudTex, xz * 0.034 + vec2(0.71, 0.53)).r;
+  float m3 = texture2D(uCloudTex, xz * 0.083 + vec2(0.13, 0.91)).r;
+  vec3 deep  = vec3(0.040, 0.125, 0.020);
+  vec3 lush  = vec3(0.085, 0.230, 0.026);
+  vec3 sunny = vec3(0.190, 0.315, 0.036);
+  vec3 dry   = vec3(0.270, 0.250, 0.075);
+  vec3 c = mix(deep, lush, smoothstep(0.18, 0.62, m2 + uBiome.x * 0.25 - uBiome.y * 0.35));
+  c = mix(c, sunny, smoothstep(0.42, 0.86, m1 + m3 * 0.18 + uBiome.w * 0.3) * (0.62 - uBiome.y * 0.4));
+  c = mix(c, dry, clamp(smoothstep(0.58, 0.94, m1 * 0.55 + m3 * 0.6) * 0.42 + uBiome.x * 0.45, 0.0, 0.85));
+  c *= 1.0 - uBiome.y * 0.18;
+  return c;
+}
+const vec2 WIND_DIR = vec2(0.8402, 0.5422);
+float windGust(vec2 xz) {
+  float a = texture2D(uCloudTex, xz * 0.016 - WIND_DIR * uTime * 0.028).r;
+  float b = texture2D(uCloudTex, xz * 0.041 - WIND_DIR * uTime * 0.05 + 0.5).r;
+  return smoothstep(0.38, 0.92, a * 0.75 + b * 0.35);
+}
+`;
+
+export const FOG_PARS = /* glsl */`
 uniform sampler2D uFogTex;
 uniform sampler2D uCloudTex;
 uniform vec4 uFogInfo;
@@ -84,11 +111,12 @@ float partAngle() {
 }
 `;
 
-function bindUniforms(shader) {
+export function bindUniforms(shader) {
   shader.uniforms.uFogTex = globalUniforms.uFogTex;
   shader.uniforms.uFogInfo = globalUniforms.uFogInfo;
   shader.uniforms.uTime = globalUniforms.uTime;
   shader.uniforms.uCloudTex = globalUniforms.uCloudTex;
+  shader.uniforms.uBiome = globalUniforms.uBiome;
 }
 
 /**
