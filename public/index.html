@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Banners of the Realm</title>
+<link rel="stylesheet" href="style.css">
+<!-- CrazyGames SDK v3 (the game also runs without it) -->
+<script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
+</head>
+<body>
+<canvas id="game"></canvas>
+<canvas id="overlay"></canvas>
+
+<div id="ui">
+  <div id="topbar" class="topbar"></div>
+  <div id="timers" class="timers"></div>
+  <div id="alerts" class="alerts"></div>
+  <div id="objectives" class="objectives"></div>
+  <div id="xp-toasts" class="xp-toasts"></div>
+  <div id="decree" class="decree"></div>
+  <div id="hint" class="hint"></div>
+  <div id="age-announce" class="age-announce"></div>
+  <div id="screens" class="screens"></div>
+
+  <div id="hud" class="hud">
+    <div class="hud-trim"></div>
+    <div id="mm-wrap" class="mm-wrap"><canvas id="minimap"></canvas><i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i></div>
+    <div id="hud-center" class="hud-center">
+      <div id="sel-panel" class="sel-panel"></div>
+      <div id="banner-slot" class="banner-slot"><div id="banner-container"></div></div>
+    </div>
+    <div id="cmd-wrap" class="cmd-wrap"><div id="cmd-grid" class="cmd-grid"></div></div>
+  </div>
+  <div id="tooltip" class="tooltip"></div>
+</div>
+
+<div id="transition"><div class="tr-box"><div class="spinner"></div><div id="transition-text">Preparing the battlefield…</div></div></div>
+
+<div id="loading">
+  <div class="ld-inner">
+    <div class="ld-crest"></div>
+    <h1>Banners <small>of the</small> Realm</h1>
+    <div class="ld-sub">A Medieval Strategy Saga</div>
+    <div class="ld-bar"><i id="load-bar"></i></div>
+    <div id="load-text">Loading…</div>
+  </div>
+</div>
+
+<script src="game.js"></script>
+</body>
+</html>
