@@ -595,7 +595,8 @@ export class GameRenderer {
   }
   // ground quad seen by the camera (for minimap)
   viewQuad() {
-    const pts = [[0, 46], [this.w, 46], [this.w, this.h], [0, this.h]];
+    const t = this.topInset ?? 46;
+    const pts = [[0, t], [this.w, t], [this.w, this.h], [0, this.h]];
     return pts.map(([x, y]) => this.screenToGround(x, y));
   }
 

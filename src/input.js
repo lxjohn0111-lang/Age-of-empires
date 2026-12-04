@@ -32,7 +32,13 @@ export class Input {
     c.addEventListener('pointerdown', e => this.onDown(e));
     window.addEventListener('pointermove', e => this.onMove(e));
     window.addEventListener('pointerup', e => this.onUp(e));
-    window.addEventListener('pointercancel', e => { this.touches.delete(e.pointerId); });
+    window.addEventListener('pointercancel', e => {
+      this.touches.delete(e.pointerId);
+      if (this.tbox) { this.tbox = false; this.box = null; }
+      clearTimeout(this.lpTimer);
+    });
+    // the first touch anywhere switches the interface texts to touch wording
+    window.addEventListener('pointerdown', e => { if (e.pointerType === 'touch' && !this.g.touchUI) this.g.setTouchUI(); }, true);
     c.addEventListener('wheel', e => { e.preventDefault(); if (this.g.state !== 'playing') return; const cam = this.R.cam; cam.tdist = clamp(cam.tdist * (1 + Math.sign(e.deltaY) * Math.min(0.25, Math.abs(e.deltaY) * 0.0012)), cam.min, cam.max); }, { passive: false });
     document.addEventListener('contextmenu', e => e.preventDefault());
     document.addEventListener('mouseleave', () => { this.inside = false; });
@@ -90,14 +96,28 @@ export class Input {
   touchDown(e) {
     const [x, y] = this.canvasPos(e);
     this.touches.set(e.pointerId, { x, y, sx: x, sy: y, t: performance.now() });
-    if (this.touches.size === 1) this.tpan = { cx: this.R.cam.x, cz: this.R.cam.z, x, y, moved: false };
-    if (this.touches.size === 2) { const [a, b] = [...this.touches.values()]; this.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), dist: this.R.cam.tdist }; }
+    clearTimeout(this.lpTimer);
+    if (this.touches.size === 1) {
+      this.tpan = { cx: this.R.cam.x, cz: this.R.cam.z, x, y, moved: false };
+      // long-press without moving, then drag: box selection
+      if (this.playing && !this.mode) this.lpTimer = setTimeout(() => {
+        if (!this.tpan || this.tpan.moved || this.touches.size !== 1 || !this.playing) return;
+        this.tbox = true;
+        this.box = { x0: x, y0: y, x1: x, y1: y };
+        try { if (navigator.vibrate) navigator.vibrate(15); } catch (err) { /* ignore */ }
+      }, 380);
+    }
+    if (this.touches.size === 2) {
+      if (this.tbox) { this.tbox = false; this.box = null; }
+      const [a, b] = [...this.touches.values()]; this.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), dist: this.R.cam.tdist };
+    }
   }
   touchMove(e) {
     const t = this.touches.get(e.pointerId);
     if (!t) return;
     const [x, y] = this.canvasPos(e);
     t.x = x; t.y = y;
+    if (this.tbox && this.box && this.touches.size === 1) { this.box.x1 = x; this.box.y1 = y; return; }
     if (this.touches.size === 2 && this.pinch) {
       const [a, b] = [...this.touches.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
@@ -119,6 +139,17 @@ export class Input {
     const t = this.touches.get(e.pointerId);
     this.touches.delete(e.pointerId);
     if (this.touches.size < 2) this.pinch = null;
+    clearTimeout(this.lpTimer);
+    if (this.tbox && t) {
+      const b = this.box;
+      this.tbox = false; this.box = null;
+      if (this.touches.size === 0) this.tpan = null;
+      if (!b || !this.playing) return;
+      // a long press that did not drag selects what is under the finger (or clears the selection on open ground)
+      if (Math.abs(b.x1 - b.x0) < 12 && Math.abs(b.y1 - b.y0) < 12) this.clickSelect(b.x0, b.y0, false, false);
+      else this.boxSelect(b, false);
+      return;
+    }
     if (!t || !this.playing) return;
     if (this.tpan && !this.tpan.moved && this.touches.size === 0) {
       const x = t.x, y = t.y;
@@ -289,17 +320,17 @@ export class Input {
     this.mode = { type: 'place', building: type };
     this.R.setGhost(type, this.human);
     this.hoverDirty = true;
-    this.g.hud.setHint(`<b>${BUILDINGS[type].name}</b> · Left-click to place · Shift to place several · Right-click / Esc to cancel`);
+    this.g.hud.setHint(this.g.touchUI ? `<b>${BUILDINGS[type].name}</b> · Tap the ground to place it` : `<b>${BUILDINGS[type].name}</b> · Left-click to place · Shift to place several · Right-click / Esc to cancel`, true);
   }
   beginAttackMove() {
     this.cancelModes();
     this.mode = { type: 'attackMove' };
-    this.g.hud.setHint('<b>Attack Move</b> · Left-click a destination · Right-click / Esc to cancel');
+    this.g.hud.setHint(this.g.touchUI ? '<b>Attack Move</b> · Tap a destination' : '<b>Attack Move</b> · Left-click a destination · Right-click / Esc to cancel', true);
   }
   beginRally() {
     this.cancelModes();
     this.mode = { type: 'rally' };
-    this.g.hud.setHint('<b>Rally Point</b> · Left-click the ground or a resource');
+    this.g.hud.setHint(this.g.touchUI ? '<b>Rally Point</b> · Tap the ground or a resource' : '<b>Rally Point</b> · Left-click the ground or a resource', true);
   }
   cancelModes() {
     if (this.mode && this.mode.type === 'place') this.R.setGhost(null);

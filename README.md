@@ -48,7 +48,29 @@ To publish, upload `banners-of-the-realm.zip` (or the contents of `dist/`) to th
 | Arrows, screen edge, middle drag, wheel | Camera |
 | Esc / F10 | Cancel, or open the pause menu |
 
-On touch devices: tap to select or command, drag with one finger to pan, pinch to zoom.
+On touch devices:
+
+| Gesture | Action |
+|---|---|
+| Tap | Select, or command the current selection (move, gather, attack, build) |
+| Double-tap a unit | Select every unit of that type on screen |
+| Long-press, then drag | Box-select a group (a long-press without dragging selects or clears) |
+| One-finger drag / pinch | Pan / zoom the camera |
+| Long-press a command button | Show its cost and details |
+| ✕ on the selection panel, ✕ Cancel on the hint bar | Clear the selection, cancel placement |
+
+## Screen layouts
+
+`Game.layout()` in `src/main.js` picks one of three in-match layouts and exposes the view rectangle as CSS
+variables (`--top-h`, `--view-w`, `--view-r`, `--view-b`), so every floating panel stays inside the playfield:
+
+- Desktop and landscape tablets: top bar, bottom HUD with minimap, selection panel and command grid.
+- Portrait (phones and tablets): the bottom HUD stacks the selection strip, then the minimap beside the command
+  grid, then the banner. Phones narrower than 600 px get a two-row top bar.
+- Landscape phones (height under 540 px): slim top bar, command panel on the right and a banner strip under the view.
+
+Objectives fold to the current goal on phones, alerts sit between the objectives and the victory timers (or below
+them), and the hint bar, Royal Decree and XP toasts stack up from the bottom of the view.
 
 ## CrazyGames integration (`src/sdk.js`)
 
@@ -58,7 +80,8 @@ On touch devices: tap to select or command, drag with one finger to pan, pinch t
 - Rewarded ads: the War Chest (+250 of every resource, in-match, with a cooldown) and Double XP on the
   battle report.
 - Progress is saved with `SDK.data` (falls back to `localStorage` outside CrazyGames).
-- A banner sits in its own slot inside the bottom HUD bar, so it never covers the playfield. It refreshes
+- A banner sits in its own slot inside the bottom HUD bar (on landscape phones, in a strip under the view), so it
+  never covers the playfield. On phones the in-match banner is left out when it would leave too little playfield. It refreshes
   at most every 75 s and is hidden while an ad plays. Banner sizes are 728x90, 468x60 or 320x50 depending on
   screen width.
 

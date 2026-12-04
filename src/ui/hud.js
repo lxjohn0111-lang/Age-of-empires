@@ -60,19 +60,42 @@ export class HUD {
     this.cmdEls = GRID_KEYS.map((k, i) => {
       const b = h('button', 'cmd empty');
       b.innerHTML = `<img><span class="hk">${k}</span><span class="lock"></span><span class="cnt"></span><i class="prog"></i>`;
-      b.onmouseenter = () => { this.hoverCmd = i; this.showCmdTip(i, b); };
-      b.onmouseleave = () => { this.hoverCmd = -1; this.hideTip(); };
-      b.onclick = (e) => { this.g.audio.init(); this.runCmd(i, e.shiftKey); };
-      b.oncontextmenu = (e) => { e.preventDefault(); const c = this.cmds[i]; if (c && c.rightClick) c.rightClick(); };
+      b.onpointerenter = (e) => { if (e.pointerType !== 'mouse') return; this.hoverCmd = i; this.showCmdTip(i, b); };
+      b.onpointerleave = (e) => { if (e.pointerType !== 'mouse') return; this.hoverCmd = -1; this.hideTip(); };
+      // touch: a tap runs the command, a long press shows its details instead
+      b.addEventListener('pointerdown', (e) => {
+        this.ptrType = e.pointerType;
+        if (e.pointerType === 'mouse') return;
+        clearTimeout(this.lpTimer);
+        this.lpFired = false;
+        this.lpTimer = setTimeout(() => {
+          this.lpFired = true;
+          this.showCmdTip(i, b);
+          try { if (navigator.vibrate) navigator.vibrate(12); } catch (err) { /* ignore */ }
+        }, 420);
+      });
+      const endPress = (e) => {
+        if (e.pointerType === 'mouse') return;
+        clearTimeout(this.lpTimer);
+        if (this.lpFired) { const tok = this.tipToken; setTimeout(() => { if (this.tipToken === tok) this.hideTip(); }, 1600); }
+      };
+      b.addEventListener('pointerup', endPress);
+      b.addEventListener('pointercancel', endPress);
+      b.onclick = (e) => {
+        if (this.lpFired) { this.lpFired = false; return; }
+        this.g.audio.init(); this.runCmd(i, e.shiftKey);
+      };
+      b.oncontextmenu = (e) => { e.preventDefault(); if (this.ptrType !== 'mouse') return; const c = this.cmds[i]; if (c && c.rightClick) c.rightClick(); };
       grid.appendChild(b);
       return b;
     });
     // generic tooltips for [data-tip]
-    document.addEventListener('mouseover', e => {
+    document.addEventListener('pointerover', e => {
+      if (e.pointerType !== 'mouse') return;
       const t = e.target.closest && e.target.closest('[data-tip]');
       if (t) this.showTip(`<div class="tt-title">${t.dataset.tip}</div>${t.dataset.tipBody || ''}`, t);
     });
-    document.addEventListener('mouseout', e => { const t = e.target.closest && e.target.closest('[data-tip]'); if (t) this.hideTip(); });
+    document.addEventListener('pointerout', e => { if (e.pointerType !== 'mouse') return; const t = e.target.closest && e.target.closest('[data-tip]'); if (t) this.hideTip(); });
   }
 
   bindWorld() {
@@ -117,7 +140,9 @@ export class HUD {
     $('btn-idle').classList.toggle('has-idle', idle > 0);
     $('clock').textContent = fmtTime(W.time);
     $('age-num').textContent = AGE_NUM[p.age];
-    $('age-name').textContent = AGES[p.age].name;
+    if ($('age-name').textContent !== AGES[p.age].name) { $('age-name').textContent = AGES[p.age].name; this.fitT = 0; }
+    this.fitT = (this.fitT || 0) - 0.1;
+    if (this.fitT <= 0) { this.fitT = 2; this.fitTopbar(); }
     // age research progress
     let ageProg = 0;
     for (const b of W.buildings) if (b.alive && b.owner === g.human && b.queue.length && b.queue[0].kind === 'tech' && TECHS[b.queue[0].key].ageUp !== undefined) ageProg = b.queue[0].progress;
@@ -133,6 +158,85 @@ export class HUD {
     this.renderObjectives();
     this.renderDecree();
     if (this.hoverCmd >= 0) this.showCmdTip(this.hoverCmd, this.cmdEls[this.hoverCmd]);
+    // on small screens an opened objectives list folds itself away again after a while
+    if (!g.objCollapsed && this.objOpenedAt && document.body.classList.contains('compact') && performance.now() - this.objOpenedAt > 12000) {
+      g.objCollapsed = true; this.objOpenedAt = 0; this.renderObjectives(true);
+    }
+    this.positionOverlays();
+  }
+
+  // ------------------------------------------------------------------ layout helpers
+  // Hide the age name (and then the clock) when the top bar is too narrow to show them clear of the resources and buttons.
+  fitTopbar() {
+    const c = document.querySelector('.tb-center'), l = document.querySelector('.tb-left .res-row'), r = document.querySelector('.tb-right');
+    if (!c || !l || !r) return;
+    c.classList.remove('tight', 'tighter');
+    if (!c.offsetParent) return;
+    const n = $('age-name');
+    const bad = () => {
+      const cr = c.getBoundingClientRect(), lr = l.getBoundingClientRect(), rr = r.getBoundingClientRect();
+      const sameRow = (a) => a.top < cr.bottom && a.bottom > cr.top;
+      return c.scrollWidth > c.clientWidth + 1 || (n.offsetWidth && n.scrollWidth > n.clientWidth + 1) ||
+        (sameRow(lr) && cr.left < lr.right + 6) || (sameRow(rr) && cr.right > rr.left - 6);
+    };
+    if (bad()) c.classList.add('tight');
+    if (bad()) c.classList.add('tighter');
+  }
+  // Keep the floating panels inside the view and clear of each other: objectives top-left, victory timers top-right,
+  // alerts between them (or below them), and the hint, decree and XP toasts stacked up from the bottom of the view.
+  positionOverlays() {
+    const L = this.g.lay;
+    if (!L) return;
+    const root = document.documentElement;
+    const viewW = L.W - L.right, viewB = L.H - L.bottom, top = L.top + 8;
+    const hint = $('hint'), dec = $('decree'), obj = $('objectives'), tim = $('timers'), al = $('alerts');
+    const hintH = hint.classList.contains('show') && hint.offsetHeight ? hint.offsetHeight + 8 : 0;
+    const decH = dec.classList.contains('show') && dec.offsetHeight ? dec.offsetHeight + 10 : 0;
+    if (hintH !== this.hintB) { this.hintB = hintH; root.style.setProperty('--hint-b', hintH + 'px'); }
+    if (hintH + decH !== this.stackB) { this.stackB = hintH + decH; root.style.setProperty('--stack-b', this.stackB + 'px'); }
+    let floor = viewB - 12 - hintH - decH;
+    let oR = 0, oB = 0;
+    if (obj.offsetHeight) {
+      const mh = Math.max(64, floor - top) + 'px';
+      if (obj.style.maxHeight !== mh) obj.style.maxHeight = mh;
+      const r = obj.getBoundingClientRect(); oR = r.right; oB = r.bottom;
+    }
+    let tL = viewW, tB = 0, timMoved = false;
+    if (tim.style.top) tim.style.top = '';
+    if (tim.offsetHeight) {
+      let r = tim.getBoundingClientRect();
+      if (oB && r.left < oR + 8) { tim.style.top = (oB + 6) + 'px'; r = tim.getBoundingClientRect(); timMoved = true; }
+      tL = r.left; tB = r.bottom;
+    }
+    let ax, ay, aw;
+    const gapL = oR ? oR + 8 : 10, gapR = tB && !timMoved ? tL - 8 : viewW - 10;
+    if (gapR - gapL >= Math.min(240, viewW - 20) && !timMoved) {
+      aw = Math.min(560, gapR - gapL);
+      ax = Math.max(gapL, Math.min(gapR - aw, viewW / 2 - aw / 2));
+      ay = top;
+    } else {
+      aw = Math.min(560, viewW - 20);
+      ax = (viewW - aw) / 2;
+      ay = Math.max(top, oB + 6, tB + 6);
+    }
+    al.style.left = Math.round(ax) + 'px'; al.style.top = Math.round(ay) + 'px'; al.style.width = Math.round(aw) + 'px';
+    // XP toasts rise from the bottom right: alerts that share their column stop above them
+    const toasts = $('xp-toasts');
+    if (toasts.children.length) {
+      const tr = toasts.getBoundingClientRect();
+      if (tr.height && tr.left < ax + aw && tr.right > ax) floor = Math.min(floor, tr.top - 6);
+    }
+    // newest alerts first: older ones that would run into the bottom stack wait out of sight
+    const items = [...al.children];
+    for (const el of items) if (el.style.display) el.style.display = '';
+    let room = floor - ay;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const h = items[i].offsetHeight + 5;
+      if (room >= h) { room -= h; continue; }
+      for (let j = i; j >= 0; j--) items[j].style.display = 'none';
+      if (i === items.length - 1 && !this.g.objCollapsed && oB > ay - 10 && document.body.classList.contains('compact')) { this.g.objCollapsed = true; this.renderObjectives(true); }
+      break;
+    }
   }
 
   // ------------------------------------------------------------------ selection panel
@@ -155,6 +259,13 @@ export class HUD {
       if (!sel.length) { panel.innerHTML = this.emptyPanel(); }
       else if (sel.length === 1) this.buildSingle(panel, sel[0]);
       else this.buildMulti(panel, sel);
+      panel.classList.toggle('has-sel', sel.length > 0);
+      if (sel.length) {
+        const x = h('button', 'sel-x', '✕');
+        x.title = 'Deselect';
+        x.onclick = () => { this.g.audio.play('click'); this.g.input.select([]); };
+        panel.appendChild(x);
+      }
     }
     // live values
     if (sel.length === 1) this.updateSingle(sel[0]);
@@ -167,7 +278,7 @@ export class HUD {
   emptyPanel() {
     const W = this.g.world, p = W.players[this.g.human];
     const f = FACTIONS[p.faction];
-    return `<div class="sel-empty"><img src="${crestURL(f.sigil, p.color, 96)}"><div><div class="se-name">${f.name}</div><div class="se-motto">“${f.motto}”</div><div class="se-tip">Select units by clicking or dragging a box. Right-click to command.</div></div></div>`;
+    return `<div class="sel-empty"><img src="${crestURL(f.sigil, p.color, 96)}"><div><div class="se-name">${f.name}</div><div class="se-motto">“${f.motto}”</div><div class="se-tip">${this.g.touchUI ? 'Tap to select · long-press and drag to select a group' : 'Select units by clicking or dragging a box. Right-click to command.'}</div></div></div>`;
   }
   buildSingle(panel, e) {
     const W = this.g.world;
@@ -205,6 +316,7 @@ export class HUD {
         q.appendChild(slot);
       }
       extra.appendChild(q);
+      wrap.classList.add('has-queue');
     }
     if (e.kind === 'unit' && (e.def.counters || e.def.weakTo)) {
       const c = h('div', 'counters', `${e.def.counters ? `<span class="good">▲ ${e.def.counters}</span>` : ''}${e.def.weakTo ? `<span class="bad">▼ ${e.def.weakTo}</span>` : ''}`);
@@ -494,10 +606,12 @@ export class HUD {
     html += `<div class="tt-desc">${c.desc || ''}</div>`;
     if (c.counters) html += `<div class="tt-ctr"><span class="good">Strong vs: ${c.counters}</span><span class="bad">Weak vs: ${c.weakTo}</span></div>`;
     if (c.unique) html += `<div class="tt-unique">★ Faction unique unit</div>`;
-    if (c.rightClick) html += `<div class="tt-hint">Shift-click: queue 5 · Right-click: cancel one</div>`;
+    if (c.rightClick && !this.g.touchUI) html += `<div class="tt-hint">Shift-click: queue 5 · Right-click: cancel one</div>`;
+    else if (c.rightClick) html += `<div class="tt-hint">Tap a queued unit in the selection panel to cancel it</div>`;
     this.showTip(html, el);
   }
   showTip(html, el) {
+    this.tipToken = (this.tipToken || 0) + 1;
     const t = $('tooltip');
     t.innerHTML = html;
     t.classList.add('show');
@@ -526,7 +640,9 @@ export class HUD {
     box.appendChild(el);
     const a = { el, text, t: 0, life: opts.life || (kind === 'error' ? 2.2 : 4.5) };
     this.alerts.push(a);
-    while (this.alerts.length > 5) { const o = this.alerts.shift(); o.el.remove(); }
+    const max = document.body.classList.contains('compact') ? 3 : 5;
+    while (this.alerts.length > max) { const o = this.alerts.shift(); o.el.remove(); }
+    this.positionOverlays();
   }
   updateAlerts(dt) {
     for (const a of this.alerts) {
@@ -547,7 +663,8 @@ export class HUD {
     const box = $('xp-toasts');
     box.appendChild(el);
     const live = [...box.querySelectorAll('.xp-toast:not(.out)')];
-    for (let i = 0; i < live.length - 3; i++) { live[i].classList.add('out'); setTimeout(() => live[i].remove(), 500); }
+    const keep = document.body.classList.contains('compact') ? 2 : 3;
+    for (let i = 0; i < live.length - keep; i++) { live[i].classList.add('out'); setTimeout(() => live[i].remove(), 500); }
     setTimeout(() => el.classList.add('out'), 2600);
     setTimeout(() => el.remove(), 3200);
   }
@@ -581,16 +698,26 @@ export class HUD {
   renderObjectives(force = false) {
     const g = this.g, list = g.objectives || [];
     const box = $('objectives');
-    const sig = list.map(o => `${o.text}${o.done ? 1 : 0}${o.progress || ''}`).join('|') + (g.objCollapsed ? 'c' : '');
+    const sig = list.map(o => `${o.text}${o.done ? 1 : 0}${o.progress || ''}`).join('|') + (g.objCollapsed ? 'c' : '') + (g.touchUI ? 't' : '');
     if (!force && sig === this._objSig) return;
     this._objSig = sig;
     if (!list.length) { box.style.display = 'none'; return; }
     box.style.display = '';
     const active = list.find(o => !o.done);
-    box.innerHTML = `<div class="obj-head">${g.objTitle || 'Objectives'}<span class="obj-tog">${g.objCollapsed ? '▸' : '▾'}</span></div>` +
-      (g.objCollapsed ? '' : list.map(o => `<div class="obj ${o.done ? 'done' : ''} ${o === active ? 'active' : ''}"><i></i><span>${o.text}${o.progress ? ` <small>${o.progress}</small>` : ''}</span>${o.xp ? `<em>+${o.xp}</em>` : ''}</div>`).join('') +
-        (active && active.hint ? `<div class="obj-hint">${active.hint}</div>` : ''));
-    box.querySelector('.obj-head').onclick = () => { g.objCollapsed = !g.objCollapsed; this.renderObjectives(true); };
+    const done = list.filter(o => o.done).length;
+    const shown = g.objCollapsed ? (active ? [active] : []) : list;
+    const hint = active && ((g.touchUI && active.thint) || active.hint);
+    box.classList.toggle('collapsed', !!g.objCollapsed);
+    box.innerHTML = `<div class="obj-head"><span class="obj-title">${g.objTitle || 'Objectives'}</span><span class="obj-tog"><small>${done}/${list.length}</small> ${g.objCollapsed ? '▸' : '▾'}</span></div>` +
+      shown.map(o => `<div class="obj ${o.done ? 'done' : ''} ${o === active ? 'active' : ''}"><i></i><span>${o.text}${o.progress ? ` <small>${o.progress}</small>` : ''}</span>${o.xp ? `<em>+${o.xp}</em>` : ''}</div>`).join('') +
+      (!g.objCollapsed && hint ? `<div class="obj-hint">${hint}</div>` : '');
+    box.onclick = (e) => {
+      if (!g.objCollapsed && !e.target.closest('.obj-head')) return;
+      g.objCollapsed = !g.objCollapsed;
+      this.objOpenedAt = g.objCollapsed ? 0 : performance.now();
+      this.renderObjectives(true);
+      this.positionOverlays();
+    };
   }
 
   // ------------------------------------------------------------------ decree
@@ -637,10 +764,14 @@ export class HUD {
   }
 
   // placement / mode hint bar
-  setHint(text) {
+  setHint(text, cancel = false) {
     const el = $('hint');
-    if (!text) { el.classList.remove('show'); return; }
-    el.innerHTML = text; el.classList.add('show');
+    if (!text) { el.classList.remove('show'); this.positionOverlays(); return; }
+    el.innerHTML = `<span>${text}</span>${cancel ? '<button class="hint-x">✕ Cancel</button>' : ''}`;
+    const x = el.querySelector('.hint-x');
+    if (x) x.onclick = () => { this.g.audio.play('click'); this.g.input.cancelModes(); };
+    el.classList.add('show');
+    this.positionOverlays();
   }
 }
 

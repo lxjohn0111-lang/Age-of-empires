@@ -13,7 +13,7 @@ import { Input } from './input.js';
 import { iconURL } from './ui/icons.js';
 import { applyTheme } from './ui/theme.js';
 import { FACTIONS, DIFFICULTIES, PLAYER_COLORS, MAP_TYPES, BUILDINGS, TECHS, AGES, RES } from './game/defs.js';
-import { lerp, fmtTime } from './util.js';
+import { lerp, fmtTime, clamp } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -65,6 +65,7 @@ class Game {
     this.audio.setMuted(!!s.muted);
     this.audio.setSdkMuted(this.sdk.muted);
     this.sdk.onMute(m => this.audio.setSdkMuted(m));
+    this.touchUI = !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
     this.hud = new HUD(this);
     this.screens = new Screens(this);
     this.minimap = new Minimap($('minimap'), this);
@@ -282,12 +283,12 @@ class Game {
     if (setup.tutorial) {
       this.objTitle = 'Founding of the Realm';
       this.objectives = [
-        { text: 'Gather 100 food', hint: 'Drag a box around villagers, then right-click the berry bushes or sheep near your Town Center.', check: p => p.stats.gathered.food >= 100, prog: p => `${Math.min(100, Math.floor(p.stats.gathered.food))}/100`, xp: 40 },
-        { text: 'Build a House', hint: 'Select a villager and press Q (House), then click to place it. Houses raise your population limit.', check: () => has('house'), xp: 40 },
-        { text: 'Train 5 more Villagers', hint: 'Select the Town Center (press H) and press Q. Shift+Q queues five at once.', check: () => this.trainedVill >= 5, prog: () => `${Math.min(5, this.trainedVill)}/5`, xp: 50 },
-        { text: 'Build a Lumber Camp by a forest', hint: 'Villager → E. Place it right next to trees so wood carriers walk less.', check: () => has('lumberCamp'), xp: 40 },
-        { text: 'Build a Barracks', hint: 'Villager → A. The Barracks trains Spearmen and Men-at-Arms.', check: () => has('barracks'), xp: 50 },
-        { text: 'Advance to the Age of Banners', hint: 'Select the Town Center and press A. You need 400 food and 150 gold: build a Mining Camp at a gold vein.', check: p => p.age >= 1, xp: 100 },
+        { text: 'Gather 100 food', hint: 'Drag a box around villagers, then right-click the berry bushes or sheep near your Town Center.', thint: 'Long-press and drag a box around your villagers, then tap the berry bushes or sheep near your Town Center.', check: p => p.stats.gathered.food >= 100, prog: p => `${Math.min(100, Math.floor(p.stats.gathered.food))}/100`, xp: 40 },
+        { text: 'Build a House', hint: 'Select a villager and press Q (House), then click to place it. Houses raise your population limit.', thint: 'Select a villager, tap the House button, then tap the ground to place it. Houses raise your population limit.', check: () => has('house'), xp: 40 },
+        { text: 'Train 5 more Villagers', hint: 'Select the Town Center (press H) and press Q. Shift+Q queues five at once.', thint: 'Tap your Town Center (or the crest in the top bar), then tap the Villager button.', check: () => this.trainedVill >= 5, prog: () => `${Math.min(5, this.trainedVill)}/5`, xp: 50 },
+        { text: 'Build a Lumber Camp by a forest', hint: 'Villager → E. Place it right next to trees so wood carriers walk less.', thint: 'Select a villager and tap Lumber Camp. Place it right next to trees so wood carriers walk less.', check: () => has('lumberCamp'), xp: 40 },
+        { text: 'Build a Barracks', hint: 'Villager → A. The Barracks trains Spearmen and Men-at-Arms.', thint: 'Select a villager and tap Barracks. The Barracks trains Spearmen and Men-at-Arms.', check: () => has('barracks'), xp: 50 },
+        { text: 'Advance to the Age of Banners', hint: 'Select the Town Center and press A. You need 400 food and 150 gold: build a Mining Camp at a gold vein.', thint: 'Tap your Town Center, then the Advance: Age of Banners button. You need 400 food and 150 gold: build a Mining Camp at a gold vein.', check: p => p.age >= 1, xp: 100 },
         { text: 'Raise an army of 12 soldiers', hint: 'Train soldiers from the Barracks and Archery Range. Mix unit types to counter the enemy.', check: p => (p._army || 0) >= 12, prog: p => `${Math.min(12, p._army || 0)}/12`, xp: 80 },
         { text: 'Destroy the enemy Town Center', hint: 'Find the enemy with your Scout, then attack. Rams make short work of buildings!', check: () => W.gameOver && W.gameOver.victory, xp: 0 },
       ];
@@ -300,6 +301,7 @@ class Game {
       }
     }
     this.objT = 0;
+    this.objCollapsed = this.compactScreen;
   }
   checkObjectives(dt) {
     this.objT -= dt;
@@ -498,43 +500,96 @@ class Game {
   }
 
   // ------------------------------------------------------------------ layout & banner
+  // Three in-match layouts: desktop (bottom HUD bar), portrait phone (two-row top bar, stacked bottom HUD)
+  // and landscape phone (compact top bar, command panel on the right, banner strip under the view).
+  // Every overlay is placed inside the view rectangle through the CSS variables set here.
+  setTouchUI() {
+    this.touchUI = true;
+    document.body.classList.add('touch-ui');
+    if (this.hud) { this.hud.selSig = ''; if (this.world) this.hud.renderObjectives(true); }
+  }
+  get compactScreen() { const W = window.innerWidth, H = window.innerHeight; return (H > W && W < 600) || (W >= H && H < 540); }
   layout() {
     const W = window.innerWidth, H = window.innerHeight;
     const menuMode = this.state !== 'playing';
-    const root = document.documentElement;
+    const root = document.documentElement, body = document.body;
     const hud = $('hud'), slot = $('banner-slot');
-    let hudH, bw = 0, bh = 0, mode = 'none';
+    const bannerOn = SDK_CONFIG.SHOW_BANNER_DURING_GAMEPLAY;
+    const form = H > W && W < 1000 ? 'portrait' : W >= H && H < 540 ? 'landscape' : 'desktop';
+    const pick = (maxW) => (maxW >= 736 ? [728, 90] : maxW >= 476 ? [468, 60] : maxW >= 328 ? [320, 50] : null);
+    const L = { form: menuMode ? 'menu' : form, W, H, top: 46, right: 0, bottom: 0, side: 0, sel: 0, btn: 52, mm: 176, hud: 0, banner: null, mode: 'none' };
     if (menuMode) {
-      if (W >= 760 && H >= 420) { bw = 728; bh = 90; } else if (W >= 500) { bw = 468; bh = 60; } else { bw = 320; bh = 50; }
-      hudH = bh + 18;
-      mode = 'menu';
+      L.top = 0;
+      L.banner = pick(H >= 480 ? W - 16 : H >= 400 ? Math.min(W - 16, 476) : Math.min(W - 16, 328));
+      L.hud = L.bottom = L.banner ? L.banner[1] + 18 : 0;
+      L.mode = 'menu';
+    } else if (form === 'portrait') {
+      L.top = W < 600 ? 80 : 46;
+      L.btn = clamp(Math.floor((W - 56) / 8), 34, 60);
+      const gridH = L.btn * 3 + 8;
+      L.mm = gridH - 8;
+      L.sel = 66;
+      let hudH = 8 + L.sel + 6 + gridH + 8;
+      const b = bannerOn ? pick(W - 16) : null;
+      if (b && H - L.top - (hudH + b[1] + 14) >= 300) { L.banner = b; hudH += b[1] + 14; L.mode = 'row'; }
+      L.hud = L.bottom = hudH;
+    } else if (form === 'landscape') {
+      L.top = 40;
+      const ph = H - L.top;
+      L.sel = ph >= 320 ? 62 : 54;
+      L.btn = clamp(Math.floor((ph - L.sel - 134) / 3), 34, 48);
+      const gridH = L.btn * 3 + 8;
+      L.side = L.btn * 5 + 16 + 18;
+      L.mm = Math.max(60, Math.min(L.side - 26, ph - 8 - L.sel - 6 - gridH - 6 - 8 - 8));
+      L.right = L.side;
+      const vw = W - L.side;
+      if (bannerOn) for (const c of [[728, 90], [468, 60], [320, 50]]) {
+        if (c[0] + 16 <= vw && ph - (c[1] + 12) >= (c[1] > 50 ? 330 : 236)) { L.banner = c; break; }
+      }
+      if (L.banner) { L.bottom = L.banner[1] + 12; L.mode = 'strip'; }
+      L.hud = ph;
     } else {
-      hudH = H < 560 ? 148 : H < 760 ? 172 : 194;
-      const btn = Math.max(36, Math.min(56, Math.floor((hudH - 30) / 3)));
-      root.style.setProperty('--btn', btn + 'px');
-      const cmdW = btn * 5 + 4 * 4 + 28;
-      const mmW = hudH - 18 + 22;
+      let hudH = H < 560 ? 148 : H < 760 ? 172 : 194;
+      L.btn = clamp(Math.floor((hudH - 30) / 3), 36, 56);
+      L.mm = hudH - 22;
+      const cmdW = L.btn * 5 + 4 * 4 + 28, mmW = L.mm + 22;
       const centerW = W - cmdW - mmW - 24;
-      root.style.setProperty('--mm', (hudH - 18) + 'px');
-      const sel = SDK_CONFIG.SHOW_BANNER_DURING_GAMEPLAY;
-      if (sel && centerW >= 728 + 330) { bw = 728; bh = 90; mode = 'side'; }
-      else if (sel && centerW >= 740 && hudH - 90 >= 76) { bw = 728; bh = 90; mode = 'stack'; }
-      else if (sel && centerW >= 468 + 300) { bw = 468; bh = 60; mode = 'side'; }
-      else if (sel && centerW >= 480) { bw = 468; bh = 60; mode = 'stack'; }
-      else if (sel && centerW >= 330) { bw = 320; bh = 50; mode = 'stack'; }
+      L.selW = centerW;
+      if (bannerOn) {
+        if (centerW >= 728 + 330) { L.banner = [728, 90]; L.mode = 'side'; }
+        else if (centerW >= 740 && hudH - 90 >= 76) { L.banner = [728, 90]; L.mode = 'stack'; }
+        else if (centerW >= 468 + 300) { L.banner = [468, 60]; L.mode = 'side'; }
+        else if (centerW >= 480) { L.banner = [468, 60]; L.mode = 'stack'; }
+        else if (centerW >= 330) { L.banner = [320, 50]; L.mode = 'stack'; }
+        else if (H >= 800) { const b = pick(W - 20); if (b) { L.banner = b; L.mode = 'row'; hudH += b[1] + 16; } }
+      }
+      if (L.mode === 'side') L.selW -= L.banner[0] + 16;
+      L.hud = L.bottom = hudH;
     }
-    root.style.setProperty('--hud-h', hudH + 'px');
-    hud.className = 'hud ' + (menuMode ? 'menu-mode' : 'game-mode') + ' banner-' + mode;
-    document.body.classList.toggle('in-menu', menuMode);
-    document.body.classList.toggle('paused', !!this.paused);
-    const viewH = Math.max(100, H - hudH);
-    for (const id of ['game', 'overlay']) { const c = $(id); c.style.width = W + 'px'; c.style.height = viewH + 'px'; }
-    if (this.renderer) this.renderer.resize(W, viewH);
-    const mm = $('minimap');
-    const mms = hudH - 18, dpr = Math.min(2, window.devicePixelRatio || 1);
-    mm.width = mm.height = Math.round(mms * dpr);
-    mm.style.width = mm.style.height = mms + 'px';
-    if (bw) {
+    this.lay = L;
+    const viewW = W - L.right, viewH = Math.max(100, H - L.bottom);
+    const px = (k, v) => root.style.setProperty(k, Math.round(v) + 'px');
+    px('--top-h', L.top); px('--hud-h', L.hud); px('--view-r', L.right); px('--view-b', L.bottom);
+    px('--view-w', viewW); px('--view-h', viewH); px('--side-w', L.side); px('--sel-h', L.sel);
+    px('--btn', L.btn); px('--mm', L.mm);
+    px('--slot-w', L.banner ? L.banner[0] + 8 : 0); px('--slot-h', L.banner ? L.banner[1] + 8 : 0);
+    for (const f of ['desktop', 'portrait', 'landscape', 'menu']) body.classList.toggle('lay-' + f, L.form === f);
+    const phone = (form === 'portrait' && W < 600) || form === 'landscape';
+    body.classList.toggle('compact', !menuMode && phone);
+    body.classList.toggle('tb-two', !menuMode && form === 'portrait' && W < 600);
+    body.classList.toggle('sel-compact', !menuMode && (form !== 'desktop' || L.selW < 440));
+    body.classList.toggle('in-menu', menuMode);
+    body.classList.toggle('paused', !!this.paused);
+    body.classList.toggle('touch-ui', !!this.touchUI);
+    hud.className = 'hud ' + (menuMode ? 'menu-mode' : 'game-mode') + ' banner-' + (L.banner ? L.mode : 'none');
+    hud.style.display = L.hud ? '' : 'none';
+    for (const id of ['game', 'overlay']) { const c = $(id); c.style.width = viewW + 'px'; c.style.height = viewH + 'px'; }
+    if (this.renderer) { this.renderer.resize(viewW, viewH); this.renderer.topInset = L.top; }
+    const mm = $('minimap'), dpr = Math.min(2, window.devicePixelRatio || 1);
+    mm.width = mm.height = Math.round(L.mm * dpr);
+    mm.style.width = mm.style.height = L.mm + 'px';
+    if (L.banner) {
+      const [bw, bh] = L.banner;
       slot.style.width = (bw + 8) + 'px'; slot.style.height = (bh + 8) + 'px';
       slot.style.display = '';
       if (this.sdk) this.sdk.showBanner(slot, bw, bh);
@@ -542,6 +597,7 @@ class Game {
       slot.style.display = 'none';
       if (this.sdk) this.sdk.hideBanner();
     }
+    if (this.hud) { this.hud.fitTopbar(); this.hud.positionOverlays(); }
   }
 }
 

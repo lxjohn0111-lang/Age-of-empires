@@ -16,14 +16,16 @@ export class Screens {
   get prog() { return this.g.prog; }
 
   show(name, ...args) {
+    const keepScroll = this.current === name ? this.root.scrollTop : 0;
     this.current = name;
     this.root.className = 'screens show ' + name;
     this.root.innerHTML = '';
     const el = document.createElement('div');
     el.className = 'screen-inner';
     this.root.appendChild(el);
-    this['s_' + name](el, ...args);
     this.g.onScreenChange(name);
+    this['s_' + name](el, ...args);
+    this.root.scrollTop = keepScroll;
   }
   hide() { this.current = null; this.root.className = 'screens'; this.root.innerHTML = ''; this.g.onScreenChange(null); }
   click() { this.g.audio.init(); this.g.audio.play('click'); }
@@ -246,6 +248,17 @@ export class Screens {
   }
 
   s_help(el, from = 'main') {
+    const touchRows = [
+      ['Tap', 'Select a unit or building'],
+      ['Double-tap a unit', 'Select every unit of that type on screen'],
+      ['Long-press, then drag', 'Box-select a group of units'],
+      ['Tap the ground or a target', 'Move, gather, attack, build or garrison the selection'],
+      ['Drag with one finger', 'Move the camera'],
+      ['Pinch', 'Zoom in and out'],
+      ['Tap the minimap', 'Jump to that spot'],
+      ['Long-press a command', 'Show its cost and details'],
+      ['✕ on the selection panel', 'Clear the selection'],
+    ];
     const rows = [
       ['Left-click / drag', 'Select a unit or building / box-select units'],
       ['Double-click', 'Select all units of that type on screen'],
@@ -267,9 +280,12 @@ export class Screens {
       'Destroy every enemy Landmark (Town Centers, Keeps, Wonders) to win, or hold all Shrines, or build a Wonder.',
       'Ring the Town Bell when raided: villagers hide and add arrows to your buildings.',
     ];
+    const card = (title, list) => `<div class="card"><div class="card-h">${title}</div>${list.map(r => `<div class="kv"><span>${r[0]}</span><b>${r[1]}</b></div>`).join('')}</div>`;
+    const touchCard = card('Touch Controls', touchRows);
+    const keys = card(this.g.touchUI ? 'Keyboard &amp; Mouse' : 'Controls', rows);
+    const wisdom = `<div class="card"><div class="card-h">Wisdom of the Elders</div>${tips.map(t => `<p class="tip">◆ ${t}</p>`).join('')}</div>`;
     el.innerHTML = `<div class="hdr"><button class="back" id="h-back">‹ Back</button><h2>How to Play</h2></div>
-      <div class="help-grid"><div class="card"><div class="card-h">Controls</div>${rows.map(r => `<div class="kv"><span>${r[0]}</span><b>${r[1]}</b></div>`).join('')}</div>
-      <div class="card"><div class="card-h">Wisdom of the Elders</div>${tips.map(t => `<p class="tip">◆ ${t}</p>`).join('')}</div></div>`;
+      <div class="help-grid">${this.g.touchUI ? touchCard + wisdom + keys : keys + wisdom}</div>`;
     this.bind(el, '#h-back', () => (from === 'pause' ? this.show('pause') : this.show('main')));
   }
 
@@ -303,9 +319,9 @@ export class Screens {
       <div class="ch-title ${go.victory ? 'win' : 'lose'}"><span>${go.victory ? 'Victory' : 'Defeat'}</span><small>${how} · ${fmtTime(go.time)}</small>${res.stars ? `<div class="ch-stars">${'★'.repeat(res.stars)}${'☆'.repeat(3 - res.stars)}</div>` : ''}</div>
       <div class="ch-body">
         <div class="card ch-stats"><div class="card-h">The Chronicle of Battle</div>
-          <table><thead><tr><th>Lord</th><th>Score</th><th>Kills</th><th>Lost</th><th>Gathered</th><th>Techs</th><th>Razed</th><th>Age</th></tr></thead><tbody>
-          ${W.players.map(p => `<tr class="${p.defeated ? 'dead' : ''}"><td><i style="background:${p.color}"></i>${p.name}</td><td>${score(p)}</td><td>${p.stats.kills}</td><td>${p.stats.lost}</td><td>${Math.round(p.stats.gathered.food + p.stats.gathered.wood + p.stats.gathered.gold + p.stats.gathered.stone)}</td><td>${p.stats.techs}</td><td>${p.stats.razed}</td><td>${AGE_NUM[p.age]}</td></tr>`).join('')}
-          </tbody></table>
+          <div class="tbl-wrap"><table><thead><tr><th>Lord</th><th>Score</th><th>Kills</th><th>Lost</th><th>Gathered</th><th>Techs</th><th>Razed</th><th>Age</th></tr></thead><tbody>
+          ${W.players.map(p => `<tr class="${p.defeated ? 'dead' : ''}"><td><i style="background:${p.color}"></i><span class="ln">${p.name}</span></td><td>${score(p)}</td><td>${p.stats.kills}</td><td>${p.stats.lost}</td><td>${Math.round(p.stats.gathered.food + p.stats.gathered.wood + p.stats.gathered.gold + p.stats.gathered.stone)}</td><td>${p.stats.techs}</td><td>${p.stats.razed}</td><td>${AGE_NUM[p.age]}</td></tr>`).join('')}
+          </tbody></table></div>
           <canvas id="ch-graph"></canvas>
         </div>
         <div class="card ch-xp"><div class="card-h">Renown Earned</div>
